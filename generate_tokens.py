@@ -1,4 +1,4 @@
-"""Generate QML value types from component theme JSON files."""
+"""Generate QML token objects from component theme JSON files."""
 
 import json
 import re
@@ -44,28 +44,61 @@ def component_styles(files):
 def generate_type(name, style):
     if not re.fullmatch(r"[A-Z][a-zA-Z0-9_]*", name):
         raise ValueError(f"Invalid component name: {name}")
-    qml_name = name[0].lower() + name[1:] + "Tokens"
     fields = []
+    signals = []
     for key, value in style.items():
         if not re.fullmatch(r"[a-z_][a-zA-Z0-9_]*", key):
             continue  # Non-identifier keys remain available in the runtime map.
         kind = token_type(key, value)
-        fields.append(f"""    Q_PROPERTY({kind} {key} READ {key} WRITE set_{key} RESET reset_{key} FINAL)
-    {kind} {key}() const {{ return m_values.value(QStringLiteral("{key}")).value<{kind}>(); }}
-    void set_{key}(const {kind} &value) {{ m_values.insert(QStringLiteral("{key}"), value); }}
-    void reset_{key}() {{ m_values.remove(QStringLiteral("{key}")); }}
+        signals.append(f"    void {key}Changed();")
+        fields.append(f"""    Q_PROPERTY({kind} {key} READ {key} WRITE set_{key} RESET reset_{key} NOTIFY {key}Changed FINAL)
+    {kind} {key}() const
+    {{
+        return m_values.value(QStringLiteral("{key}")).value<{kind}>();
+    }}
+    void set_{key}(const {kind} &value)
+    {{
+        const QVariant newValue = QVariant::fromValue(value);
+        if (m_values.value(QStringLiteral("{key}")) == newValue)
+            return;
+
+        const bool wasEmpty = m_values.isEmpty();
+        m_values.insert(QStringLiteral("{key}"), newValue);
+        emit {key}Changed();
+        emit overridesChanged();
+        if (wasEmpty)
+            emit hasOverridesChanged();
+    }}
+    void reset_{key}()
+    {{
+        if (!m_values.contains(QStringLiteral("{key}")))
+            return;
+
+        m_values.remove(QStringLiteral("{key}"));
+        emit {key}Changed();
+        emit overridesChanged();
+        if (m_values.isEmpty())
+            emit hasOverridesChanged();
+    }}
 """)
     return f"""
-class {name}Tokens
+class {name}Tokens : public QObject
 {{
-    Q_GADGET
-    QML_VALUE_TYPE({qml_name})
-    Q_PROPERTY(bool hasOverrides READ hasOverrides FINAL)
+    Q_OBJECT
+    QML_NAMED_ELEMENT({name}Tokens)
+    Q_PROPERTY(bool hasOverrides READ hasOverrides NOTIFY hasOverridesChanged FINAL)
+    Q_PROPERTY(QVariantMap overrides READ overrides NOTIFY overridesChanged FINAL)
 
 public:
+    explicit {name}Tokens(QObject *parent = nullptr)
+        : QObject(parent)
+    {{
+    }}
+
+    Q_DISABLE_COPY({name}Tokens)
+
     bool hasOverrides() const {{ return !m_values.isEmpty(); }}
-    bool operator==(const {name}Tokens &other) const {{ return m_values == other.m_values; }}
-    bool operator!=(const {name}Tokens &other) const {{ return !(*this == other); }}
+    QVariantMap overrides() const {{ return m_values; }}
 
     Q_INVOKABLE QVariantMap resolve(QVariantMap defaults) const
     {{
@@ -74,6 +107,12 @@ public:
     }}
 
 {''.join(fields)}
+
+signals:
+    void hasOverridesChanged();
+    void overridesChanged();
+{chr(10).join(signals)}
+
 private:
     QVariantMap m_values;
 }};
@@ -86,6 +125,9 @@ def main(output, files):
 #ifndef {guard}
 #define {guard}
 
+#include <QtCore/QObject>
+#include <QtCore/QVariant>
+#include <QtCore/QVariantMap>
 #include <QtGui/QColor>
 #include <QtQml/qqml.h>
 """
