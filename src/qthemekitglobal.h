@@ -1,4 +1,5 @@
-#pragma once
+#ifndef QTHEMEKIT_GLOBAL_H
+#define QTHEMEKIT_GLOBAL_H
 
 #include <QtCore/qglobal.h>
 
@@ -9,3 +10,5 @@
 #else
 #  define QTHEMEKIT_EXPORT Q_DECL_IMPORT
 #endif
+
+#endif // QTHEMEKIT_GLOBAL_H
