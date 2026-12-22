@@ -45,39 +45,57 @@ def generate_type(name, style):
     if not re.fullmatch(r"[A-Z][a-zA-Z0-9_]*", name):
         raise ValueError(f"Invalid component name: {name}")
     fields = []
+    defaults = []
+    values = []
+    default_members = []
+    override_members = []
+    override_flags = []
     signals = []
     for key, value in style.items():
         if not re.fullmatch(r"[a-z_][a-zA-Z0-9_]*", key):
-            continue  # Non-identifier keys remain available in the runtime map.
+            continue
         kind = token_type(key, value)
         signals.append(f"    void {key}Changed();")
+        defaults.append(f'        result.insert(QStringLiteral("{key}"), m_default_{key});')
+        values.append(f'        result.insert(QStringLiteral("{key}"), QVariant::fromValue({key}()));')
+        default_members.append(f"    {kind} m_default_{key}{{}};")
+        override_members.append(f"    {kind} m_{key}{{}};")
+        override_flags.append(f"    bool m_has_{key} = false;")
         fields.append(f"""    Q_PROPERTY({kind} {key} READ {key} WRITE set_{key} RESET reset_{key} NOTIFY {key}Changed FINAL)
     {kind} {key}() const
     {{
-        return m_values.value(QStringLiteral("{key}")).value<{kind}>();
+        return m_has_{key} ? m_{key} : m_default_{key};
     }}
     void set_{key}(const {kind} &value)
     {{
-        const QVariant newValue = QVariant::fromValue(value);
-        if (m_values.value(QStringLiteral("{key}")) == newValue)
+        if (m_has_{key} && m_{key} == value)
             return;
 
-        const bool wasEmpty = m_values.isEmpty();
-        m_values.insert(QStringLiteral("{key}"), newValue);
-        emit {key}Changed();
-        emit overridesChanged();
+        const {kind} oldValue = {key}();
+        const bool wasEmpty = !hasOverrides();
+        m_{key} = value;
+        m_has_{key} = true;
+        if (oldValue != {key}())
+        {{
+            emit {key}Changed();
+            emit valuesChanged();
+        }}
         if (wasEmpty)
             emit hasOverridesChanged();
     }}
     void reset_{key}()
     {{
-        if (!m_values.contains(QStringLiteral("{key}")))
+        if (!m_has_{key})
             return;
 
-        m_values.remove(QStringLiteral("{key}"));
-        emit {key}Changed();
-        emit overridesChanged();
-        if (m_values.isEmpty())
+        const {kind} oldValue = {key}();
+        m_has_{key} = false;
+        if (oldValue != {key}())
+        {{
+            emit {key}Changed();
+            emit valuesChanged();
+        }}
+        if (!hasOverrides())
             emit hasOverridesChanged();
     }}
 """)
@@ -86,8 +104,9 @@ class {name}Tokens : public QObject
 {{
     Q_OBJECT
     QML_NAMED_ELEMENT({name}Tokens)
+    Q_PROPERTY(QVariantMap defaults READ defaults WRITE setDefaults NOTIFY defaultsChanged FINAL)
+    Q_PROPERTY(QVariantMap values READ values NOTIFY valuesChanged FINAL)
     Q_PROPERTY(bool hasOverrides READ hasOverrides NOTIFY hasOverridesChanged FINAL)
-    Q_PROPERTY(QVariantMap overrides READ overrides NOTIFY overridesChanged FINAL)
 
 public:
     explicit {name}Tokens(QObject *parent = nullptr)
@@ -97,24 +116,56 @@ public:
 
     Q_DISABLE_COPY({name}Tokens)
 
-    bool hasOverrides() const {{ return !m_values.isEmpty(); }}
-    QVariantMap overrides() const {{ return m_values; }}
-
-    Q_INVOKABLE QVariantMap resolve(QVariantMap defaults) const
+    QVariantMap defaults() const
     {{
-        defaults.insert(m_values);
-        return defaults;
+        QVariantMap result;
+{chr(10).join(defaults)}
+        return result;
+    }}
+
+    QVariantMap values() const
+    {{
+        QVariantMap result;
+{chr(10).join(values)}
+        return result;
+    }}
+
+    void setDefaults(const QVariantMap &value)
+    {{
+        bool changed = false;
+{chr(10).join(f'''        const {token_type(key, value)} next_{key} = value.value(QStringLiteral("{key}")).value<{token_type(key, value)}>();
+        if (m_default_{key} != next_{key}) {{
+            const {token_type(key, value)} old_{key} = {key}();
+            m_default_{key} = next_{key};
+            changed = true;
+            if (!m_has_{key} && old_{key} != {key}())
+                emit {key}Changed();
+        }}''' for key, value in style.items() if re.fullmatch(r"[a-z_][a-zA-Z0-9_]*", key))}
+        if (changed)
+        {{
+            emit defaultsChanged();
+            emit valuesChanged();
+        }}
     }}
 
 {''.join(fields)}
 
 signals:
+    void defaultsChanged();
+    void valuesChanged();
     void hasOverridesChanged();
-    void overridesChanged();
 {chr(10).join(signals)}
 
 private:
-    QVariantMap m_values;
+{chr(10).join(default_members)}
+{chr(10).join(override_members)}
+{chr(10).join(override_flags)}
+
+    bool hasOverrides() const
+    {{
+{chr(10).join(f"        if (m_has_{key}) return true;" for key, value in style.items() if re.fullmatch(r"[a-z_][a-zA-Z0-9_]*", key))}
+        return false;
+    }}
 }};
 """
 
