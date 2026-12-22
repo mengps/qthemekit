@@ -47,6 +47,8 @@ def generate_type(name, style):
     fields = []
     defaults = []
     values = []
+    default_updates = []
+    default_notifications = []
     default_members = []
     override_members = []
     override_flags = []
@@ -58,6 +60,16 @@ def generate_type(name, style):
         signals.append(f"    void {key}Changed();")
         defaults.append(f'        result.insert(QStringLiteral("{key}"), m_default_{key});')
         values.append(f'        result.insert(QStringLiteral("{key}"), QVariant::fromValue({key}()));')
+        default_updates.append(f"""        const {kind} next_{key} = value.value(QStringLiteral("{key}")).value<{kind}>();
+        const bool changed_{key} = m_default_{key} != next_{key};
+        if (changed_{key}) {{
+            m_default_{key} = next_{key};
+            defaultsUpdated = true;
+        }}""")
+        default_notifications.append(f"""        if (changed_{key} && !m_has_{key}) {{
+            effectiveValuesChanged = true;
+            emit {key}Changed();
+        }}""")
         default_members.append(f"    {kind} m_default_{key}{{}};")
         override_members.append(f"    {kind} m_{key}{{}};")
         override_flags.append(f"    bool m_has_{key} = false;")
@@ -132,20 +144,17 @@ public:
 
     void setDefaults(const QVariantMap &value)
     {{
-        bool changed = false;
-{chr(10).join(f'''        const {token_type(key, value)} next_{key} = value.value(QStringLiteral("{key}")).value<{token_type(key, value)}>();
-        if (m_default_{key} != next_{key}) {{
-            const {token_type(key, value)} old_{key} = {key}();
-            m_default_{key} = next_{key};
-            changed = true;
-            if (!m_has_{key} && old_{key} != {key}())
-                emit {key}Changed();
-        }}''' for key, value in style.items() if re.fullmatch(r"[a-z_][a-zA-Z0-9_]*", key))}
-        if (changed)
-        {{
-            emit defaultsChanged();
+        // QML bindings can read other tokens as soon as the first signal is emitted.
+        bool defaultsUpdated = false;
+{chr(10).join(default_updates)}
+        if (!defaultsUpdated)
+            return;
+
+        bool effectiveValuesChanged = false;
+{chr(10).join(default_notifications)}
+        emit defaultsChanged();
+        if (effectiveValuesChanged)
             emit valuesChanged();
-        }}
     }}
 
 {''.join(fields)}
